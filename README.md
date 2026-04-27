@@ -7,6 +7,8 @@ If you need to:
 - rename a topic.
 - change the compression type.
 - remove specific transformations from your **/tf**.
+- preserve **/tf_static** when trimming the bag, even if the original static transforms
+  were published before the selected output window.
 
 and, most importantly:
 
@@ -20,6 +22,9 @@ To run it, use the command:
 
       rosrun rosbag_editor rosbag_editor
 
+When `/tf_static` is part of the selected output topics, the saved bag rewrites the
+static transforms at the beginning of the trimmed window so downstream tools keep
+their frame tree intact.
 
 
 

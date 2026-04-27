@@ -2,6 +2,10 @@
 Changelog for package rosbag_editor
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* preserve ``/tf_static`` when saving a trimmed bag
+
 0.4.2 (2019-10-26)
 ------------------
 * downgrade to c++11

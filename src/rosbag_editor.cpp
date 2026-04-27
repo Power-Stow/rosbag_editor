@@ -21,7 +21,105 @@
 #include <QLineEdit>
 #include <QCheckBox>
 #include <QProgressDialog>
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <vector>
 #include "filter_frames.h"
+
+namespace
+{
+
+struct StaticTransformsInfo
+{
+    enum class MessageType
+    {
+        None,
+        Tf,
+        Tf2
+    };
+
+    std::map<std::pair<std::string, std::string>, geometry_msgs::TransformStamped> transforms;
+    MessageType message_type = MessageType::None;
+};
+
+bool containsTopic(const std::vector<std::string>& topics, const std::string& topic_name)
+{
+    return std::find(topics.begin(), topics.end(), topic_name) != topics.end();
+}
+
+StaticTransformsInfo collectStaticTransforms(const rosbag::Bag& bag)
+{
+    StaticTransformsInfo static_transforms;
+    std::vector<std::string> tf_static_topic = {"/tf_static"};
+    rosbag::View tf_static_view(bag, rosbag::TopicQuery(tf_static_topic));
+
+    for (const rosbag::MessageInstance& msg : tf_static_view)
+    {
+        tf::tfMessage::ConstPtr tf = msg.instantiate<tf::tfMessage>();
+        if (tf)
+        {
+            if (static_transforms.message_type == StaticTransformsInfo::MessageType::None)
+            {
+                static_transforms.message_type = StaticTransformsInfo::MessageType::Tf;
+            }
+            for (const auto& transform : tf->transforms)
+            {
+                static_transforms.transforms[std::make_pair(transform.header.frame_id,
+                                                            transform.child_frame_id)] = transform;
+            }
+            continue;
+        }
+
+        tf2_msgs::TFMessage::ConstPtr tf2 = msg.instantiate<tf2_msgs::TFMessage>();
+        if (tf2)
+        {
+            static_transforms.message_type = StaticTransformsInfo::MessageType::Tf2;
+            for (const auto& transform : tf2->transforms)
+            {
+                static_transforms.transforms[std::make_pair(transform.header.frame_id,
+                                                            transform.child_frame_id)] = transform;
+            }
+        }
+    }
+
+    return static_transforms;
+}
+
+void writeStaticTransforms(rosbag::Bag& out_bag,
+                           const std::string& topic_name,
+                           ros::Time timestamp,
+                           const StaticTransformsInfo& static_transforms)
+{
+    if (static_transforms.transforms.empty())
+    {
+        return;
+    }
+
+    std::vector<geometry_msgs::TransformStamped> transforms;
+    transforms.reserve(static_transforms.transforms.size());
+
+    for (const auto& item : static_transforms.transforms)
+    {
+        auto transform = item.second;
+        transform.header.stamp = timestamp;
+        transforms.push_back(transform);
+    }
+
+    if (static_transforms.message_type == StaticTransformsInfo::MessageType::Tf)
+    {
+        tf::tfMessage tf_message;
+        tf_message.transforms = transforms;
+        out_bag.write(topic_name, timestamp, tf_message);
+        return;
+    }
+
+    tf2_msgs::TFMessage tf2_message;
+    tf2_message.transforms = transforms;
+    out_bag.write(topic_name, timestamp, tf2_message);
+}
+
+}  // namespace
 
 RosbagEditor::RosbagEditor(QWidget *parent) :
     QMainWindow(parent),
@@ -258,6 +356,7 @@ void RosbagEditor::on_pushButtonSave_pressed()
 
     double begin_time = std::floor(-0.001 + 0.001*static_cast<double>(ui->dateTimeOutputBegin->dateTime().toMSecsSinceEpoch()));
     double end_time   = std::ceil(  0.001 +  0.001*static_cast<double>(ui->dateTimeOutputEnd->dateTime().toMSecsSinceEpoch()));
+    ros::Time output_begin_time(begin_time);
 
 
     rosbag::View bag_view( _bag, rosbag::TopicQuery(input_topics),
@@ -272,6 +371,19 @@ void RosbagEditor::on_pushButtonSave_pressed()
     progress_dialog.setRange(0, bag_view.size()-1);
 
     bool do_tf_filtering = _filtered_frames.size() > 0 && ui->checkBoxFilterTF->isChecked();
+    bool keep_tf_static = containsTopic(input_topics, "/tf_static");
+    bool rewrite_tf_static = false;
+    StaticTransformsInfo static_transforms;
+
+    if (keep_tf_static)
+    {
+      static_transforms = collectStaticTransforms(_bag);
+      rewrite_tf_static = !static_transforms.transforms.empty();
+      if (rewrite_tf_static)
+      {
+        writeStaticTransforms(out_bag, topis_renamed.find("/tf_static")->second, output_begin_time, static_transforms);
+      }
+    }
 
     for(const rosbag::MessageInstance& msg: bag_view)
     {
@@ -313,6 +425,10 @@ void RosbagEditor::on_pushButtonSave_pressed()
           removeTransform(tf2->transforms);
           out_bag.write( name, msg.getTime(), tf2, msg.getConnectionHeader());
         }
+      }
+      else if (msg.getTopic() == "/tf_static" && rewrite_tf_static)
+      {
+        continue;
       }
       else{
         out_bag.write( name, msg.getTime(), msg, msg.getConnectionHeader());
